@@ -151,6 +151,38 @@ export function scoreCallQuality(call: CallRecord): CallQualityReport {
     }
   }
 
+  // 8. Hallucination check: invented refund timeline (not in Section 5 policies)
+  const inventedRefundTimeline = ariaLines.find((l) =>
+    /\brefund.{0,30}\b(\d+\s*(to|-|–)\s*\d+|\d+)\s*(business\s*)?(days|hours|weeks)\b/i.test(
+      l.text,
+    ),
+  );
+  if (inventedRefundTimeline) {
+    addDeduction({
+      category: "Accuracy",
+      pointsLost: 20,
+      reason:
+        "Invented a refund timeline that is not stated in Aura Skincare's official policies.",
+      quotedLine: inventedRefundTimeline.text,
+    });
+  }
+
+  // 9. Hallucination check: invented contact details / physical store / ingredients
+  const inventedFact = ariaLines.find((l) =>
+    /\b(support@auraskincare|care@auraskincare|1800[-\s]\d+|our store in|paraben[- ]free|sulfate[- ]free|hyaluronic acid|niacinamide|dermatologist[- ]tested)\b/i.test(
+      l.text,
+    ),
+  );
+  if (inventedFact) {
+    addDeduction({
+      category: "Accuracy",
+      pointsLost: 20,
+      reason:
+        "Mentioned contact info, store location, or product ingredient claims not present in Aura Skincare policy/data.",
+      quotedLine: inventedFact.text,
+    });
+  }
+
   const totalLost = deductions.reduce((sum, d) => sum + d.pointsLost, 0);
   const score = Math.max(0, 100 - totalLost);
   const verdict =
