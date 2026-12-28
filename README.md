@@ -51,7 +51,7 @@ flowchart LR
    ```bash
    npm run dev
    ```
-4. Open [http://localhost:3000](http://localhost:3000) in Chrome, allow microphone access, and click **Start Call**.
+4. Open [http://localhost:3005](http://localhost:3005) in Chrome, allow microphone access, and click **Start Call**.
 
 ## Known Trade-offs / What Applies Next Call
 
