@@ -113,6 +113,7 @@ export default function HomePage() {
   const ordersRef = useRef<OrderRecord[]>(orders);
   const settingsRef = useRef<VoiceSettings>(settings);
   const callActiveRef = useRef(false);
+  const wsConnectedRef = useRef(false);
   const callStartedAtRef = useRef<string | null>(null);
   const verifiedOrderIdsRef = useRef<Set<string>>(new Set());
   const transcriptRef = useRef<TranscriptEntry[]>([]);
@@ -247,6 +248,7 @@ export default function HomePage() {
       clearSilenceTimer();
       const wasActive = callActiveRef.current;
       callActiveRef.current = false;
+      wsConnectedRef.current = false;
 
       if (wsRef.current) {
         try {
@@ -350,14 +352,28 @@ export default function HomePage() {
     lastUserFinishedMsRef.current = null;
     awaitingFirstAudioRef.current = false;
     callStartedAtRef.current = new Date().toISOString();
+    wsConnectedRef.current = false;
     setStatus("connecting");
+
+    // Unlock Web Audio playback immediately inside the user click gesture (Chrome autoplay policy)
+    const player = new PcmAudioPlayer((speaking) => {
+      if (!callActiveRef.current) return;
+      if (speaking) {
+        setStatus("speaking");
+      } else {
+        setStatus("listening");
+        lastActivityMsRef.current = Date.now();
+      }
+    });
+    player.setSpeed(settingsRef.current.speed);
+    playerRef.current = player;
 
     try {
       // 1. Acquire microphone first so blocked mic fails fast & cleanly
       const mic = new MicPcmCapture();
       micRef.current = mic;
       await mic.start((pcm16kBase64) => {
-        if (mutedRef.current) return;
+        if (mutedRef.current || !wsConnectedRef.current) return;
         const ws = wsRef.current;
         if (ws && ws.readyState === WebSocket.OPEN) {
           ws.send(
@@ -371,6 +387,8 @@ export default function HomePage() {
     } catch (err) {
       micRef.current?.stop();
       micRef.current = null;
+      playerRef.current?.destroy();
+      playerRef.current = null;
       const msg =
         err instanceof Error && /denied|permission/i.test(err.message)
           ? "Microphone access was blocked. Please allow microphone permission in Chrome and click Start Call again."
@@ -383,20 +401,28 @@ export default function HomePage() {
 
     // 2. Request server-minted ephemeral token (API key stays strictly server-side)
     let wsUrl: string;
+    let interactionId: string;
     try {
       const res = await fetch("/api/live-session", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ settings: settingsRef.current }),
       });
-      const data = (await res.json()) as { wsUrl?: string; message?: string };
-      if (!res.ok || !data.wsUrl) {
+      const data = (await res.json()) as {
+        wsUrl?: string;
+        interactionId?: string;
+        message?: string;
+      };
+      if (!res.ok || !data.wsUrl || !data.interactionId) {
         throw new Error(data.message || "Could not start Gemini Live session.");
       }
       wsUrl = data.wsUrl;
+      interactionId = data.interactionId;
     } catch (err) {
       micRef.current?.stop();
       micRef.current = null;
+      playerRef.current?.destroy();
+      playerRef.current = null;
       setErrorMsg(
         err instanceof Error
           ? err.message
@@ -407,84 +433,102 @@ export default function HomePage() {
       return;
     }
 
-    // 3. Setup Web Audio player with live playbackRate speed control
-    const player = new PcmAudioPlayer((speaking) => {
-      if (!callActiveRef.current) return;
-      if (speaking) {
-        setStatus("speaking");
-      } else {
-        setStatus("listening");
-        lastActivityMsRef.current = Date.now();
-      }
-    });
-    player.setSpeed(settingsRef.current.speed);
-    playerRef.current = player;
-
-    // 4. Open WebSocket to Gemini Live Interactions API
+    // 3. Open WebSocket to Gemini Live Interactions API
     const ws = new WebSocket(wsUrl);
+    ws.binaryType = "arraybuffer";
     wsRef.current = ws;
 
     ws.onopen = () => {
-      callActiveRef.current = true;
-      lastActivityMsRef.current = Date.now();
-      silenceStageRef.current = 0;
-      setStatus("listening");
-      appendTranscript({
-        speaker: "system",
-        text: `Connected to Aria (${settingsRef.current.voice} · ${settingsRef.current.tone} · ${settingsRef.current.speed.toFixed(2)}x). Start speaking!`,
-      });
-
-      // Silence check-in monitor: check in once at 18s, politely end after 36s total quiet
-      silenceTimerRef.current = setInterval(() => {
-        if (!callActiveRef.current || ws.readyState !== WebSocket.OPEN) return;
-        const idleMs = Date.now() - lastActivityMsRef.current;
-        if (silenceStageRef.current === 0 && idleMs > 18000) {
-          silenceStageRef.current = 1;
-          ws.send(
-            JSON.stringify({
-              event_type: "input",
-              content: [
-                {
-                  type: "text",
-                  text: "The customer has been quiet. Briefly and warmly check in once (e.g., 'Hello, are you still there?').",
-                },
-              ],
-              mode: "queue",
-            }),
-          );
-        } else if (silenceStageRef.current === 1 && idleMs > 36000) {
-          silenceStageRef.current = 2;
-          ws.send(
-            JSON.stringify({
-              event_type: "input",
-              content: [
-                {
-                  type: "text",
-                  text: "The customer is still silent. Say a brief, polite goodbye and thank them for calling Aura Skincare.",
-                },
-              ],
-              mode: "queue",
-            }),
-          );
-          setTimeout(() => {
-            if (callActiveRef.current) {
-              endCall("Call ended politely after inactivity.");
-            }
-          }, 4000);
-        }
-      }, 2000);
+      // CRITICAL: Send interaction.connect handshake with the interactionId!
+      ws.send(
+        JSON.stringify({
+          event_type: "interaction.connect",
+          id: interactionId,
+        }),
+      );
     };
 
     ws.onmessage = (event) => {
       let msg: Record<string, unknown>;
       try {
-        msg = JSON.parse(String(event.data)) as Record<string, unknown>;
+        const raw =
+          event.data instanceof ArrayBuffer
+            ? new TextDecoder().decode(event.data)
+            : String(event.data);
+        msg = JSON.parse(raw) as Record<string, unknown>;
       } catch {
         return;
       }
 
       const type = msg.event_type as string | undefined;
       if (!type) return;
+
+      if (type === "interaction.connected") {
+        wsConnectedRef.current = true;
+        callActiveRef.current = true;
+        lastActivityMsRef.current = Date.now();
+        silenceStageRef.current = 0;
+        setStatus("listening");
+        appendTranscript({
+          speaker: "system",
+          text: `Connected to Aria (${settingsRef.current.voice} · ${settingsRef.current.tone} · ${settingsRef.current.speed.toFixed(2)}x). Start speaking!`,
+        });
+
+        // Warm opening greeting so the user immediately hears Aria
+        ws.send(
+          JSON.stringify({
+            event_type: "input",
+            content: [
+              {
+                type: "text",
+                text: "Greet the customer warmly in 1 short sentence as Aria from Aura Skincare and ask how you can help today.",
+              },
+            ],
+            mode: "queue",
+          }),
+        );
+
+        // Silence check-in monitor: check in once at 18s, politely end after 36s total quiet
+        silenceTimerRef.current = setInterval(() => {
+          if (!callActiveRef.current || ws.readyState !== WebSocket.OPEN) return;
+          const idleMs = Date.now() - lastActivityMsRef.current;
+          if (silenceStageRef.current === 0 && idleMs > 18000) {
+            silenceStageRef.current = 1;
+            ws.send(
+              JSON.stringify({
+                event_type: "input",
+                content: [
+                  {
+                    type: "text",
+                    text: "The customer has been quiet. Briefly and warmly check in once (e.g., 'Hello, are you still there?').",
+                  },
+                ],
+                mode: "queue",
+              }),
+            );
+          } else if (silenceStageRef.current === 1 && idleMs > 36000) {
+            silenceStageRef.current = 2;
+            ws.send(
+              JSON.stringify({
+                event_type: "input",
+                content: [
+                  {
+                    type: "text",
+                    text: "The customer is still silent. Say a brief, polite goodbye and thank them for calling Aura Skincare.",
+                  },
+                ],
+                mode: "queue",
+              }),
+            );
+            setTimeout(() => {
+              if (callActiveRef.current) {
+                endCall("Call ended politely after inactivity.");
+              }
+            }, 4000);
+          }
+        }, 2000);
+        return;
+      }
 
       if (type === "output.audio.append" && typeof msg.data === "string") {
         lastActivityMsRef.current = Date.now();
@@ -630,7 +674,9 @@ export default function HomePage() {
     setErrorMsg(null);
     setPreviewingVoice(voice);
     let tempWs: WebSocket | null = null;
-    let tempPlayer: PcmAudioPlayer | null = null;
+    // Unlock AudioContext inside click gesture before awaiting fetch
+    const tempPlayer = new PcmAudioPlayer();
+    tempPlayer.setSpeed(settingsRef.current.speed);
 
     try {
       const res = await fetch("/api/live-session", {
@@ -640,45 +686,71 @@ export default function HomePage() {
           settings: { ...settingsRef.current, voice, replyLength: "Short" },
         }),
       });
-      const data = (await res.json()) as { wsUrl?: string; message?: string };
-      if (!res.ok || !data.wsUrl) {
+      const data = (await res.json()) as {
+        wsUrl?: string;
+        interactionId?: string;
+        message?: string;
+      };
+      if (!res.ok || !data.wsUrl || !data.interactionId) {
         throw new Error(data.message || "Preview unavailable.");
       }
 
-      tempPlayer = new PcmAudioPlayer();
-      tempPlayer.setSpeed(settingsRef.current.speed);
+      const interactionId = data.interactionId;
       tempWs = new WebSocket(data.wsUrl);
+      tempWs.binaryType = "arraybuffer";
 
       tempWs.onopen = () => {
         tempWs?.send(
           JSON.stringify({
-            event_type: "input",
-            content: [
-              {
-                type: "text",
-                text: `Say one short warm sentence: "Hi, I'm Aria from Aura Skincare, here to help with your order."`,
-              },
-            ],
-            mode: "queue",
+            event_type: "interaction.connect",
+            id: interactionId,
           }),
         );
       };
 
       tempWs.onmessage = (ev) => {
         try {
-          const msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
-          if (msg.event_type === "output.audio.append" && typeof msg.data === "string") {
-            tempPlayer?.enqueue(msg.data);
+          const raw =
+            ev.data instanceof ArrayBuffer
+              ? new TextDecoder().decode(ev.data)
+              : String(ev.data);
+          const msg = JSON.parse(raw) as Record<string, unknown>;
+
+          if (msg.event_type === "interaction.connected") {
+            tempWs?.send(
+              JSON.stringify({
+                event_type: "input",
+                content: [
+                  {
+                    type: "text",
+                    text: `Say one short warm sentence: "Hi, I'm Aria from Aura Skincare, here to help with your order."`,
+                  },
+                ],
+                mode: "queue",
+              }),
+            );
           }
+
+          if (msg.event_type === "output.audio.append" && typeof msg.data === "string") {
+            tempPlayer.enqueue(msg.data);
+          }
+
           if (
             msg.event_type === "interaction.status_update" &&
             msg.status === "idle"
           ) {
             setTimeout(() => {
               tempWs?.close();
-              tempPlayer?.destroy();
+              tempPlayer.destroy();
               setPreviewingVoice(null);
             }, 3500);
+          }
+
+          if (msg.event_type === "error") {
+            tempWs?.close();
+            tempPlayer.destroy();
+            setPreviewingVoice(null);
+            setErrorMsg("Could not play voice preview. Check your Gemini API quota.");
           }
         } catch {
           // ignore
@@ -686,12 +758,12 @@ export default function HomePage() {
       };
 
       tempWs.onerror = () => {
-        tempPlayer?.destroy();
+        tempPlayer.destroy();
         setPreviewingVoice(null);
         setErrorMsg("Could not play voice preview. Check your Gemini API key.");
       };
     } catch (err) {
-      tempPlayer?.destroy();
+      tempPlayer.destroy();
       setPreviewingVoice(null);
       setErrorMsg(
         err instanceof Error ? err.message : "Could not play voice preview.",
