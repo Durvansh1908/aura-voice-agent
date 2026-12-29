@@ -1,6 +1,6 @@
 # Aria — Aura Skincare AI Voice Agent
 
-I built **Aria**, a browser-based AI voice agent for a mock skincare brand (**Aura Skincare**) as part of the Datastraw hiring assignment. You open the page in Chrome, hit **Start Call**, and talk to her naturally in **English, Hindi, or Hinglish** — no login, no phone number needed.
+I built **Aria**, a browser-based AI voice agent for a mock skincare brand (**Aura Skincare**). You open the page in Chrome, hit **Start Call**, and talk to her naturally in **English, Hindi, or Hinglish** — no login, no phone number needed.
 
 There is also a **Voice Control Panel** for the support manager to change how Aria sounds and a call history panel to review what happened after each call.
 
