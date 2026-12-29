@@ -1,31 +1,29 @@
 # DECISIONS.md
 
-> Draft template based on the architecture we built together — **rewrite any sections in your own words before submitting** so you can explain every line comfortably in the interview!
+## Who this is built for
+- **Aura Skincare customers** calling about orders, cancellations, shipping, or returns in English, Hindi, or Hinglish — without creating an account or logging in.
+- **The support manager** who controls how Aria sounds and reviews past calls (plus the Option C quality score) to make sure she stays within brand rules.
 
-## 1. Who Uses This
-- **Aura Skincare Customers:** Shoppers calling in with quick questions (*"Where is my order?"*, *"Cancel ORD-103"*, *"Can I return an opened cream?"*) in English, Hindi, or Hinglish — no login required.
-- **Aura Skincare Support Manager:** Configures how Aria speaks via the Voice Control Panel, audits call history, and checks **Option C Call Quality Scores** to catch policy or verification slips fast.
+## Three choices I made (and what I skipped)
 
-## 2. Three Choices I Made (and What I Rejected)
+### 1. Gemini Live API (`gemini-live-1`, `v1beta`) with a temporary `auth_token`
+- **What I skipped:** Browser Web Speech API (which I used before in another project called LocoGro) and calling Gemini directly with my API key in the frontend.
+- **Why:** Web Speech API sounds robotic, struggles when people switch between Hindi and English mid-sentence, and can't handle real interruptions or tool calling. Creating a short-lived `auth_token` in `/api/live-session` lets the browser talk straight to Gemini without exposing `GEMINI_API_KEY` in DevTools.
 
-1. **Gemini Live API (`gemini-live-1`, `v1beta`) with server-minted ephemeral tokens**
-   - *What I rejected:* Browser **Web Speech API** (which I previously used in my LocoGro Voice POS project) and putting `GEMINI_API_KEY` in client code.
-   - *Why:* Web Speech API sounds robotic, handles Hinglish switching poorly, and has no real barge-in or tool calling. Using a server route (`/api/live-session`) to mint short-lived ephemeral `auth_tokens` keeps `GEMINI_API_KEY` strictly off the browser while letting the client stream audio directly.
+### 2. WebSocket + Web Audio API instead of WebRTC
+- **What I skipped:** Streaming audio straight through a WebRTC `<audio>` element.
+- **Why:** In Chrome, live WebRTC `<audio>` doesn't cleanly support changing playback speed (`0.7x–1.3x`) while someone is talking. Over WebSocket, Gemini sends raw 24 kHz PCM chunks that I play using Web Audio `AudioBufferSourceNode`. That makes the speed slider actually work mid-call and lets me cut off audio instantly when the user interrupts Aria (`output.interrupted`). The downside is that WebSocket (TCP) is less forgiving on spotty networks than WebRTC.
 
-2. **WebSocket + Web Audio API PCM playback instead of WebRTC**
-   - *What I rejected:* WebRTC `<audio>` playback.
-   - *Why:* Live WebRTC `<audio>` streams in Chrome do not cleanly support live `playbackRate` changes (`0.7x–1.3x`). Decoding Gemini's 24 kHz PCM chunks through Web Audio `AudioBufferSourceNode` makes the Speed slider work smoothly mid-call and lets us flush queued audio instantaneously when the customer talks over Aria (`output.interrupted`).
+### 3. Order rules in TypeScript + simple rule-based quality scoring
+- **What I skipped:** Trusting the system prompt alone to stop bad cancellations, and making a second LLM call after every call just to score it.
+- **Why:** A clever user can sometimes talk an AI into ignoring a prompt rule. Checking verification, confirmation, and `status === "Processing"` directly inside `cancel_order()` in `src/lib/tools.ts` means the app *cannot* cancel a shipped order even if the model tries. For Option C, a rule-based scorer (`src/lib/quality-scorer.ts`) runs instantly, costs zero extra API credits, and quotes the exact line that lost marks.
 
-3. **Business rules enforced in TypeScript (`src/lib/tools.ts`) + deterministic Call Quality Score (`src/lib/quality-scorer.ts`)**
-   - *What I rejected:* Relying on system prompts alone to stop bad cancellations or unverified order lookups, and paying a second LLM call to score every finished call.
-   - *Why:* Prompts can be talked around. Putting verification, confirmation, and `status === "Processing"` checks directly inside `cancel_order()` guarantees bad cancellations fail in code. Deterministic QA scoring runs instantly at zero extra API cost and quotes the exact line that lost marks.
+## What went wrong (and how I caught it)
+- **No audio even though `/api/live-session` returned 200:** My first live test connected with zero errors on the backend, yet Aria stayed completely silent and the preview button did nothing. Checking the `@google/genai` SDK source (`dist/web/index.mjs`) showed why: after opening the raw WebSocket, I forgot to send the `{ event_type: "interaction.connect", id: interactionId }` handshake message. Adding that handshake (and unlocking `AudioContext` inside the button click so Chrome wouldn't mute playback) fixed both calls and previews.
+- **Almost put my API key in `.env.example`:** During setup I accidentally pasted my real key into `.env.example`, which is tracked by Git. I caught it before committing, moved the key into `.env.local` (gitignored), and restored `.env.example` to a safe placeholder.
+- **First production build failed on a strict TypeScript error:** `npm run build` flagged `Float32Array<ArrayBufferLike>` passed into `AudioBuffer.copyToChannel()`. Fixing the return type to allocate an explicit `ArrayBuffer` made the build pass cleanly.
 
-## 3. One Thing the AI Got Wrong (and How I Caught It)
-- *Fill this in with your real experience while testing! Examples you may already notice:*
-  - Early in planning, I almost assumed context drift / hallucination was a "context window" problem and planned a vague Option E. Catching that a 3-minute call is only ~1–2k tokens (far below `gemini-live-1`'s 131k input window) led me to enforce state in code and switch to **Option C (Call Quality Score)**.
-  - Also during the first `npm run build`, TypeScript strict mode (`TS2345`) rejected `Float32Array<ArrayBufferLike>` passed into `AudioBuffer.copyToChannel()` — caught by running the production build and fixed by allocating an explicit `ArrayBuffer`.
-
-## 4. What Would Break First With 50 Calls at Once
-1. **Gemini API Free Tier rate limits:** `gemini-live-1` free tier allows only `5` RPM / `5` concurrent sessions / `20` RPD. At 50 simultaneous calls, requests would immediately fail with `rate_limit_exceeded` / `quota_exceeded`. Fix: upgrade to a paid tier (Tier 1 supports 100 concurrent sessions), add clear retry/queue messaging, and monitor usage.
-2. **Client-side `localStorage` persistence:** Right now orders, cancellations, and call history live in each browser's `localStorage`. With 50 callers at once, two people cancelling/viewing the same order would see inconsistent state and the manager would not have a shared history. Fix: move orders and call records to PostgreSQL/Supabase with row-level locking on cancellations.
-3. **Ephemeral session abuse / lack of auth & rate limiting on `/api/live-session`:** Without IP rate limiting or CAPTCHA/turnstile on the token-minting endpoint, a spike or bot could burn through API credits quickly.
+## What would break first with 50 calls at once
+1. **Gemini free-tier limits:** `gemini-live-1` free tier caps out at 5 RPM / 5 concurrent sessions / 20 RPD, so 50 simultaneous calls would hit rate-limit errors immediately. To scale, I'd upgrade to a paid tier and add clear queue/retry handling.
+2. **Browser-only `localStorage`:** Orders and call history live per browser right now. With 50 callers at once, changes wouldn't sync across users and the manager wouldn't see one shared dashboard. I'd move orders and call records to PostgreSQL/Supabase.
+3. **No rate limiting on `/api/live-session`:** Right now anyone hitting that endpoint can mint ephemeral tokens, which would burn through API quota fast during a spike. I'd add IP rate limiting (and basic bot protection) before launching publicly.

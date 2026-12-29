@@ -1,8 +1,10 @@
 # Aria — Aura Skincare AI Voice Agent
 
-A browser-based AI voice support agent built for **Aura Skincare** (Datastraw hiring assignment). One agent (**Aria**) talks with any customer in **English, Hindi, or Hinglish**, and a **Voice Control Panel** lets the support manager change how Aria sounds and review every call.
+I built **Aria**, a browser-based AI voice agent for a mock skincare brand (**Aura Skincare**) as part of the Datastraw hiring assignment. You open the page in Chrome, hit **Start Call**, and talk to her naturally in **English, Hindi, or Hinglish** — no login, no phone number needed.
 
-## How It Works (Simple Architecture)
+There is also a **Voice Control Panel** for the support manager to change how Aria sounds and a call history panel to review what happened after each call.
+
+## How it works
 
 ```mermaid
 flowchart LR
@@ -16,58 +18,58 @@ flowchart LR
     App --> Scorer["quality-scorer.ts (Option C)"]
 ```
 
-**In plain words:**
-1. The browser asks our server route (`/api/live-session`) to start a call.
-2. Only the server touches `GEMINI_API_KEY` and gets back a temporary **`auth_token`** for that single call.
-3. The browser connects to **Gemini Live** over WebSocket using that token — audio flows in both directions with no real API key in the browser.
-4. When Aria needs to look up or cancel an order, our code in `tools.ts` checks the rules (verification, confirmation, and `Processing` status) before returning the result.
-5. When the call ends, `quality-scorer.ts` scores the call out of 100 and saves the transcript + JSON record in `localStorage`.
+Quick walkthrough:
+1. When you click **Start Call**, the browser asks my server route (`/api/live-session`) to start a session.
+2. Only the server reads `GEMINI_API_KEY` and gets a short-lived **`auth_token`** for that single call. The real API key never reaches the browser.
+3. The browser connects to **Gemini Live** over WebSocket using that token, so audio goes both ways in real time.
+4. Whenever Aria checks or cancels an order, my TypeScript functions in `tools.ts` enforce the rules directly in code (verification, confirmation, and `Processing` status check).
+5. When the call ends, `quality-scorer.ts` checks the transcript, gives it a score out of 100, and saves everything in `localStorage`.
 
-## What I Built (Option C: Call Quality Score)
+## Extra feature I picked: Option C (Call Quality Score)
 
-**Who it helps:** Aura Skincare's support manager, who needs to check if Aria followed brand rules without reading every full transcript.
+**Who it helps:** The support manager at Aura Skincare, who wants to know if Aria followed the rules without listening to or reading every full call.
 
-**Why I chose it:** I wanted to catch AI mistakes and hallucinations after every call. Our scorer checks verification, policy, accuracy, guardrails, and tool calls — and **quotes the exact line that lost marks**.
+**Why I picked it:** I wanted a practical way to catch AI mistakes and hallucinations. After every call, the scorer checks verification, policy rules, accuracy, guardrails, and tool calls — and if Aria slips up, it **quotes the exact line that lost marks**.
 
-## Main Features
+## What's included
 
-- **Real-Time Voice Call:** Continuous voice chat (no push-to-talk), interruption handling, silence check-in, and English/Hindi/Hinglish.
+- **Live voice call:** Just talk back and forth (no button per turn), interrupt her anytime, silence check-in if you go quiet, and English/Hindi/Hinglish switching.
 - **Voice Control Panel:**
-  - **Speed (`0.7x–1.3x`)** — works live mid-call using Web Audio playback speed.
-  - **Tone** & **Reply length** — updates from Aria's next reply during a call.
-  - **Voice** (`Fola` / `Kore`, with preview button), **Language**, and **Custom instructions** — apply from the next call.
-  - Settings stay saved after refresh, with a Reset button. Policy always wins over custom instructions.
-- **Tools & Guardrails:** `get_order_details` (needs Order ID + last 4 phone digits), `cancel_order` (code blocks cancelling non-`Processing` orders), and `transfer_to_human` (shows handoff summary card).
-- **Call Records & Test Helper:** Live transcript with response times, saved call history, JSON record, sample orders table, `Reset demo data`, and clear error messages.
+  - **Speed (`0.7x–1.3x`)** changes live mid-call using Web Audio playback speed.
+  - **Tone** (`Friendly` / `Formal` / `Empathetic`) and **Reply length** (`Short` / `Detailed`) update from Aria's next reply.
+  - **Voice** (`Fola` / `Kore`, each with a preview button), **Language**, and **Custom instructions** apply from the next call.
+  - Everything saves across page refreshes, with a Reset button. Brand policy always wins over custom instructions.
+- **Tools & guardrails:** `get_order_details` (needs Order ID + last 4 phone digits), `cancel_order` (code blocks cancelling shipped/delivered orders), and `transfer_to_human` (shows a handoff summary card).
+- **Call records & test helper:** Live transcript with response times, saved past calls, structured JSON record, sample orders table, **Reset demo data** button, and clear errors if mic access is blocked or the API fails.
 
-## Key Files to Know
+## Where to find things in the code
 
-- `src/app/api/live-session/route.ts` — Server route that keeps `GEMINI_API_KEY` secret and creates the temporary `auth_token`.
-- `src/app/page.tsx` — Main call screen, WebSocket connection (`interaction.connect`), silence timer, and call history.
-- `src/lib/audio.ts` — Records mic audio (16 kHz) and plays Aria's voice (24 kHz) with live speed control and barge-in stop.
-- `src/lib/tools.ts` — The 3 tools with hard business rules enforced in code.
-- `src/lib/prompts.ts` — System instructions keeping official Aura Skincare policies at highest priority.
-- `src/lib/quality-scorer.ts` — Option C automatic call scoring logic.
-- `src/components/VoiceControlPanel.tsx` & `src/components/CallRecordsPanel.tsx` — Control panel and saved call viewer.
+- `src/app/api/live-session/route.ts` — server route that keeps `GEMINI_API_KEY` secret and returns the temporary `auth_token`
+- `src/app/page.tsx` — main call screen, WebSocket setup (`interaction.connect`), silence timer, and call history
+- `src/lib/audio.ts` — mic capture (16 kHz) and speaker playback (24 kHz) with live speed control and barge-in stop
+- `src/lib/tools.ts` — the 3 tool functions with business rules enforced in code
+- `src/lib/prompts.ts` — system prompt with Aura Skincare policies at highest priority
+- `src/lib/quality-scorer.ts` — Option C call quality scorer
+- `src/components/VoiceControlPanel.tsx` & `src/components/CallRecordsPanel.tsx` — UI panels
 
-## Setup Steps
+## Running it locally
 
-1. Install packages:
+1. Install dependencies:
    ```bash
    npm install
    ```
-2. Create `.env.local` from `.env.example` and add your Gemini API key:
+2. Copy `.env.example` to `.env.local` and add your Gemini API key:
    ```env
    GEMINI_API_KEY=your_gemini_api_key
    ```
-   *(Never commit `.env.local` and never use `NEXT_PUBLIC_` for this key.)*
-3. Start the app:
+   *(Never commit `.env.local` or put `NEXT_PUBLIC_` in front of this key.)*
+3. Start the dev server:
    ```bash
    npm run dev
    ```
-4. Open [http://localhost:3005](http://localhost:3005) in Chrome, allow mic access, and click **Start Call**.
+4. Open [http://localhost:3005](http://localhost:3005) in Chrome, allow microphone access, and click **Start Call**.
 
-## Trade-offs & Current Limits
+## Trade-offs worth knowing
 
-- **Why WebSocket instead of WebRTC?** Chrome doesn't cleanly support live speed changes (`0.7x–1.3x`) on WebRTC `<audio>` streams. WebSocket sends raw PCM audio that we play through Web Audio so speed control works live. The downside is WebSocket (TCP) is less forgiving on weak networks than WebRTC.
-- **No database yet:** Orders and call history use `localStorage` so evaluators can test and reset data with zero setup.
+- **WebSocket instead of WebRTC:** Live WebRTC `<audio>` in Chrome doesn't let you cleanly change `playbackRate` (`0.7x–1.3x`) mid-call. With WebSocket, I get raw PCM chunks and play them through Web Audio so the speed slider actually works. The trade-off is that WebSocket (TCP) doesn't handle weak networks quite as gracefully as WebRTC.
+- **No database yet:** Demo orders and call history stay in `localStorage` so anyone testing the app can play around and hit **Reset demo data** with zero setup.
