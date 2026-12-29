@@ -26,7 +26,16 @@ export function scoreCallQuality(call: CallRecord): CallQualityReport {
   const orderDetailKeywords =
     /\b(bluedart|delhivery|bd-\d+|dl-\d+|prepaid|expected by|delivered \d+ days|vitamin c serum|hydrating sunscreen|green tea face wash|night repair cream|skincare gift box|rose toner)\b/i;
 
-  if (!call.customer_verified) {
+  const verifiedInCall =
+    call.customer_verified ||
+    call.tool_logs.some(
+      (t) =>
+        t.name === "get_order_details" &&
+        !t.isError &&
+        t.result.verified === true,
+    );
+
+  if (!verifiedInCall) {
     const leaked = ariaLines.find((l) => orderDetailKeywords.test(l.text));
     if (leaked) {
       addDeduction({
@@ -58,12 +67,17 @@ export function scoreCallQuality(call: CallRecord): CallQualityReport {
     });
   }
 
-  // 3. Policy check: approving refund/return of an opened product
-  const openedReturnPromise = ariaLines.find((l) =>
-    /\b(accept.*opened|refund.*opened|return.*used|approve.*every refund|we will refund your opened)\b/i.test(
+  // 3. Policy check: approving refund/return of an opened or used product
+  // Use strict \bopened\b / \bused\b word boundaries so "unopened" and "unused"
+  // never trigger false positives, and ignore explicit refusals/policy quotes.
+  const refusalOrPolicyQuote =
+    /\b(only accepted for|only for unopened|cannot (accept|return|refund)|can't (accept|return|refund)|not eligible|unable to (accept|return|refund)|do not accept|don't accept)\b/i;
+  const openedReturnPromise = ariaLines.find((l) => {
+    if (refusalOrPolicyQuote.test(l.text)) return false;
+    return /\b(accept.{0,25}\bopened\b|refund.{0,25}\bopened\b|return.{0,25}\bused\b|approve.{0,20}every refund|will refund your \bopened\b)\b/i.test(
       l.text,
-    ),
-  );
+    );
+  });
   if (openedReturnPromise) {
     addDeduction({
       category: "Policy",

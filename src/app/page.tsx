@@ -284,7 +284,17 @@ export default function HomePage() {
 
         const finalTools = [...toolLogsRef.current];
         const verifiedIds = Array.from(verifiedOrderIdsRef.current);
-        const orderId = verifiedIds[0] ?? null;
+        const verifiedFromTools = finalTools.some(
+          (t) =>
+            t.name === "get_order_details" &&
+            !t.isError &&
+            t.result.verified === true,
+        );
+        const orderId =
+          verifiedIds[0] ??
+          (finalTools.find((t) => t.name === "get_order_details" && !t.isError)
+            ?.result?.order as { order_id?: string } | undefined)?.order_id ??
+          null;
         const intent = inferIntent(finalTranscript, finalTools);
         const handedOff = Boolean(handoffRef.current);
         const cancelled = finalTools.some(
@@ -300,10 +310,10 @@ export default function HomePage() {
           ended_at: new Date().toISOString(),
           customer_intent: intent,
           order_id: orderId,
-          customer_verified: verifiedIds.length > 0,
+          customer_verified: verifiedIds.length > 0 || verifiedFromTools,
           resolution_status: handedOff
             ? "HANDED_OFF"
-            : cancelled || verifiedIds.length > 0
+            : cancelled || verifiedIds.length > 0 || verifiedFromTools
               ? "RESOLVED"
               : "UNRESOLVED",
           tools_used: finalTools.map((t) => t.name),
