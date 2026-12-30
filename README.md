@@ -65,7 +65,7 @@ This is for a support manager who can't listen to every call. Each call gets a s
 1. Run `npm install`.
 2. Copy `.env.example` to `.env.local` and add your key: `GEMINI_API_KEY=your_key`
 3. Run `npm run dev`.
-4. Open http://localhost:3005 in Chrome and allow microphone access.
+4. Open https://aura-voice-agent-gamma.vercel.app/ in Chrome and allow microphone access.
 
 Don't commit `.env.local`, and don't prefix the key with `NEXT_PUBLIC_`.
 
